@@ -59,5 +59,4 @@ runs:
         INPUT_PATH: ${{ inputs.path }}
         INPUT_DO_NOT_REPORT: ${{ inputs.do_not_report }}
         GH_TOKEN: ${{ github.token }}
-        ACTION_PATH: ${{ github.action_path }}
-      run: "$ACTION_PATH/merge"
+      run: '"$GITHUB_ACTION_PATH/merge"'
