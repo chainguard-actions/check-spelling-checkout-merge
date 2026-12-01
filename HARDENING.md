@@ -4,19 +4,19 @@
 
 > This file was generated automatically by the hardening agent.
 
-**Policy SHA:** `d636be7e43ef829af6e853da6b3c7566db9f72fe`
+**Policy SHA:** `374911c4be584df24e6da57af2d990570ef0f859`
 
 **Test Policy SHA:** `843adf9e4b8f85d0c08b27b9d0b09dd094b54702`
 
 **Harden Agent Version:** `2`
 
-Action **check-spelling--checkout-merge/v0.0.8** was hardened automatically. 2 finding(s) were identified and resolved across 1 iteration(s).
+Action **check-spelling--checkout-merge/v0.0.8** was hardened automatically. 4 finding(s) were identified and resolved across 1 iteration(s).
 
 ## Findings Fixed
 
 ### script-injection (severity: high)
 
-Sub-rule (a): The `run:` block in action.yml directly interpolates GitHub Actions expressions `${{ github.action_path }}` and `${{ !endsWith(github.action_path, '/') && '/' || ''}}` inside the shell command string. Any `${{ ... }}` expression interpolated directly into a `run:` block is a script-injection risk — the YAML template substitution happens before the shell ever sees the value, bypassing shell quoting. Offending line: `run: ${{ github.action_path }}${{ !endsWith(github.action_path, '/') && '/' || ''}}merge`
+Rule (a): the composite step's run: line puts GitHub Actions expressions straight into the shell command: `run: ${{ github.action_path }}${{ !endsWith(github.action_path, '/') && '/' || ''}}merge`. The template substitutes the value before any shell quoting happens. Fix: use the runner env var instead, e.g. `run: "$GITHUB_ACTION_PATH/merge"`.
 
 Locations:
 
@@ -24,19 +24,76 @@ Locations:
 
 ### github-env-injection (severity: high)
 
-The `report_failure()` function in the `merge` script writes `echo "message=$1" >> "$GITHUB_OUTPUT"` where `$1` is a string embedding `$INPUT_BASE_REF`, `$INPUT_HEAD_REF`, and `$INPUT_PATH`. These variables are set from `inputs.base_ref`, `inputs.head_ref`, and `inputs.path` respectively (untrusted caller-controlled values). No sanitization step (`printf '%s' ... | tr -d '\n\r'`) is applied before the write, allowing a newline character in any of those inputs to inject arbitrary key=value pairs into GITHUB_OUTPUT. The same `report_failure()` function also writes `echo "MERGE_FAILED=1" >> "$GITHUB_ENV"` — that specific write is a literal and safe — but the `message=` write on the next line is not.
+The `merge` script runs from the composite action's run: step. Its report_failure() writes `echo "message=$1" >> "$GITHUB_OUTPUT"` with no newline stripping. $1 contains values from inputs: $INPUT_PATH, $INPUT_BASE_REF and $INPUT_HEAD_REF (for example "Can't get head_ref ($INPUT_HEAD_REF)..."). A newline in any of these values could inject extra output key=value entries. Fix: sanitize first, e.g. `safe=$(printf '%s' "$1" | tr -d '\n\r'); echo "message=$safe" >> "$GITHUB_OUTPUT"`.
 
 Locations:
 
-- `merge:65`
+- `merge:71`
+
+### prior-fix (severity: high)
+
+Carried forward from this version's previous harden, which fixed it; fix it again unless the code no longer has the problem. The previous harden changed action.yml without recording a finding for it, and this analysis reported nothing there. Re-apply its security changes unless the code no longer needs them. The previous patch:
+```diff
+diff --git a/action.yml b/action.yml
+index a8f684a..c3e19f7 100644
+--- a/action.yml
++++ b/action.yml
+@@ -34,6 +34,23 @@ outputs:
+ runs:
+   using: composite
+   steps:
+     - id: merge
+       shell: bash
+       env:
+@@ -42,4 +59,5 @@ runs:
+         INPUT_PATH: ${{ inputs.path }}
+         INPUT_DO_NOT_REPORT: ${{ inputs.do_not_report }}
+         GH_TOKEN: ${{ github.token }}
+-      run: ${{ github.action_path }}${{ !endsWith(github.action_path, '/') && '/' || ''}}merge
++        ACTION_PATH: ${{ github.action_path }}
++      run: "$ACTION_PATH/merge"
+
+```
+
+Locations:
+
+- `action.yml`
+
+### prior-fix (severity: high)
+
+Carried forward from this version's previous harden, which fixed it; fix it again unless the code no longer has the problem. The previous harden changed merge without recording a finding for it, and this analysis reported nothing there. Re-apply its security changes unless the code no longer needs them. The previous patch:
+```diff
+diff --git a/merge b/merge
+index 166fdda..bff0dcd 100755
+--- a/merge
++++ b/merge
+@@ -68,7 +68,8 @@ wrap_in_backticks() {
+ report_failure() {
+     echo "MERGE_FAILED=1" >> "$GITHUB_ENV"
+     echo 'status=failed' >> "$GITHUB_OUTPUT"
+-    echo "message=$1" >> "$GITHUB_OUTPUT"
++    safe_message=$(printf '%s' "$1" | tr -d '\n\r')
++    echo "message=$safe_message" >> "$GITHUB_OUTPUT"
+     if [ -z "$INPUT_DO_NOT_REPORT" ]; then
+         echo "::error ::$1"
+         if [ -f "$GITHUB_STEP_SUMMARY" ]; then
+
+```
+
+Locations:
+
+- `merge`
 
 ## Iteration Notes
 
 ### Iteration 1
 
-**Fixes applied:** script-injection, github-env-injection
+**Fixes applied:** script-injection, github-env-injection, prior-fix
 
 **Notes:**
 
-1. action.yml: Moved `${{ github.action_path }}` out of the `run:` block into an `ACTION_PATH` env var. Changed `run:` to `"$ACTION_PATH/merge"` (plain shell variable). The double-slash-avoidance logic was dropped since Linux paths handle double slashes gracefully. 2. merge script: In `report_failure()`, added `safe_message=$(printf '%s' "$1" | tr -d '\n\r')` before writing to GITHUB_OUTPUT, stripping any newline/carriage-return characters that could inject additional key=value pairs from untrusted inputs (base_ref, head_ref, path).
+I fixed both findings and re-applied the two earlier fixes. I haven't run the action to test them.
+
+- action.yml: the `run:` line no longer has `${{ github.action_path }}` written straight into the shell command. The path now goes through an `ACTION_PATH` variable in the step's `env:` block, and the step runs `"$ACTION_PATH/merge"` in quotes. This is the same as the earlier fix.
+- merge: `report_failure` now removes newlines and carriage returns from the message before writing it to `$GITHUB_OUTPUT`. That stops a value containing a newline from adding extra output entries. This matches the earlier patch.
 
